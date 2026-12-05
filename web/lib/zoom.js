@@ -7,10 +7,19 @@ export function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
 }
 
+// Every view may declare its own scale window: the gallery cards keep 1..8 of their
+// fitted size, while the large preview uses 1 = native pixels with `minScale` = fit.
+export function scaleRange(bounds) {
+	const minScale = Number.isFinite(bounds?.minScale) ? bounds.minScale : MIN_SCALE;
+	const maxScale = Number.isFinite(bounds?.maxScale) ? bounds.maxScale : MAX_SCALE;
+	return minScale <= maxScale ? [minScale, maxScale] : [maxScale, minScale];
+}
+
 export function clampPan(state, bounds) {
-	const scale = clamp(state.scale, MIN_SCALE, MAX_SCALE);
-	if (scale <= MIN_SCALE) {
-		return resetZoom();
+	const [minScale, maxScale] = scaleRange(bounds);
+	const scale = clamp(state.scale, minScale, maxScale);
+	if (scale <= minScale) {
+		return { scale: minScale, x: 0, y: 0 };
 	}
 	const overflowX = Math.max(
 		(bounds.imageWidth * scale - bounds.viewportWidth) / 2,
@@ -30,7 +39,8 @@ export function clampPan(state, bounds) {
 }
 
 export function zoomAt(state, requestedScale, anchor, bounds) {
-	const scale = clamp(requestedScale, MIN_SCALE, MAX_SCALE);
+	const [minScale, maxScale] = scaleRange(bounds);
+	const scale = clamp(requestedScale, minScale, maxScale);
 	const ratio = scale / state.scale;
 	return clampPan({
 		scale,

@@ -4,9 +4,15 @@ import { renderSafeMarkdown } from "./lib/markdown.js";
 import { INTERACTIVE_CANVAS_PIXELS, MAX_CANVAS_PIXELS, MAX_CARD_CANVAS_PIXELS, canvasBackingSize, fitImage, sharedCanvasPixelBudget, shouldSmoothImage, visibleImageRegion } from "./lib/raster.js";
 import { SessionRegistry } from "./lib/session_registry.js";
 import { buildDraftPayload, buildResponsePayload, formatDuration, moveGridFocus, secondsRemaining, selectAll, toggleSelection } from "./lib/state.js";
-import { MAX_SCALE, MIN_SCALE, clampPan, exceedsDragThreshold, galleryScrollDelta, panBy, resetZoom, shouldCaptureCardWheel, wheelZoomScale, zoomAt, zoomStateChanged } from "./lib/zoom.js";
+import { MIN_SCALE, clampPan, exceedsDragThreshold, galleryScrollDelta, panBy, resetZoom, shouldCaptureCardWheel, wheelZoomScale, zoomAt, zoomStateChanged } from "./lib/zoom.js";
 
 const TERMINAL_SESSION_ERRORS = new Set(["session_not_found", "session_expired", "session_finished"]);
+
+// The large preview measures zoom against native pixels: 1 = one image pixel per CSS
+// pixel (原分辨率), so magnified pixels stay crisp instead of implying extra detail.
+const PREVIEW_MAX_SCALE = 4;
+const PREVIEW_SCALE_LADDER = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+const SCALE_EPSILON = 0.001;
 
 const ICONS = {
 	check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4.2 4.2L19 6.5"/></svg>',
@@ -247,7 +253,6 @@ export class ImagePickerModal {
 			type: "button",
 			"aria-pressed": "false",
 			"aria-label": t("aria.image", { number: index + 1 }),
-			"aria-description": t("aria.cardZoom", { percent: 100 }),
 			"data-aaip-index": index,
 			tabindex: index === this.focusedIndex ? "0" : "-1",
 		});
@@ -325,7 +330,7 @@ export class ImagePickerModal {
 		this.previewPrevious = button("aaip-icon-button", t("button.previous"), ICONS.left);
 		this.previewNext = button("aaip-icon-button", t("button.next"), ICONS.right);
 		this.zoomOut = button("aaip-icon-button", t("button.zoomOut"), ICONS.minus);
-		this.zoomValue = el("span", "aaip-zoom-value");
+		this.zoomValue = el("button", "aaip-zoom-value", { type: "button", title: t("button.nativeSize"), "aria-label": t("button.nativeSize") });
 		this.zoomIn = button("aaip-icon-button", t("button.zoomIn"), ICONS.plus);
 		this.zoomReset = button("aaip-icon-button", t("button.resetZoom"), ICONS.reset);
 		this.previewSelect = button("aaip-button aaip-button-primary aaip-preview-select", t("button.selectCurrent"));
@@ -346,9 +351,10 @@ export class ImagePickerModal {
 		this.previewBack.addEventListener("click", () => this.closePreview(), { signal: this.abort.signal });
 		this.previewPrevious.addEventListener("click", () => this.changePreview(-1), { signal: this.abort.signal });
 		this.previewNext.addEventListener("click", () => this.changePreview(1), { signal: this.abort.signal });
-		this.zoomOut.addEventListener("click", () => this.zoomCentered(this.zoom.scale / 1.25), { signal: this.abort.signal });
-		this.zoomIn.addEventListener("click", () => this.zoomCentered(this.zoom.scale * 1.25), { signal: this.abort.signal });
+		this.zoomOut.addEventListener("click", () => this.stepPreviewZoom(-1), { signal: this.abort.signal });
+		this.zoomIn.addEventListener("click", () => this.stepPreviewZoom(1), { signal: this.abort.signal });
 		this.zoomReset.addEventListener("click", () => this.resetPreviewZoom(), { signal: this.abort.signal });
+		this.zoomValue.addEventListener("click", () => this.toggleNativeZoom(), { signal: this.abort.signal });
 		this.previewSelect.addEventListener("click", () => this.toggle(this.previewIndex), { signal: this.abort.signal });
 		this.previewImage.addEventListener("load", () => this.fitPreview(), { signal: this.abort.signal });
 		this.previewImage.addEventListener("error", () => { this.previewCanvas.hidden = true; this.previewLoading.hidden = false; this.previewLoading.textContent = t("status.imageFailed"); }, { signal: this.abort.signal });
@@ -506,7 +512,7 @@ export class ImagePickerModal {
 		if (!zoomStateChanged(view.zoom, nextZoom)) return;
 		view.zoom = nextZoom;
 		this.updateCardZoomDisplay(index);
-		if (announce) this.announce(t("cardZoom.changed", { percent: Math.round(view.zoom.scale * 100) }));
+		if (announce) this.announce(t("cardZoom.changed", { percent: this.cardZoomPercent(view) }));
 	}
 
 	panCard(index, delta) {
@@ -524,7 +530,7 @@ export class ImagePickerModal {
 		if (!view || view.zoom.scale === MIN_SCALE) return;
 		view.zoom = resetZoom();
 		this.updateCardZoomDisplay(index);
-		if (announce) this.announce(t("cardZoom.changed", { percent: 100 }));
+		if (announce) this.announce(t("cardZoom.changed", { percent: this.cardZoomPercent(view) }));
 	}
 
 	updateCardImageFrame(index) {
@@ -589,6 +595,12 @@ export class ImagePickerModal {
 
 	visibleZoomedCardCount() {
 		return this.cardViews.filter((view) => view.visible && view.zoom.scale > MIN_SCALE && !view.rasterFailed).length;
+	}
+
+	// Cards zoom relative to their fitted size, but the readout stays in native-pixel
+	// percentages so "100%" always means original resolution everywhere in the picker.
+	cardZoomPercent(view) {
+		return Math.round((view.fitScale || 1) * view.zoom.scale * 100);
 	}
 
 	cardRasterBudget() {
@@ -669,7 +681,7 @@ export class ImagePickerModal {
 		const wasZoomed = this.cards[index].classList.contains("aaip-card-zoomed");
 		const currentCount = this.visibleZoomedCardCount();
 		const previousCount = view.visible && zoomed !== wasZoomed ? currentCount + (wasZoomed ? 1 : -1) : currentCount;
-		const percent = Math.round(view.zoom.scale * 100);
+		const percent = this.cardZoomPercent(view);
 		if (zoomed && !view.visible) {
 			this.releaseCardRaster(index);
 			this.cards[index].classList.add("aaip-card-raster-suspended");
@@ -856,9 +868,10 @@ export class ImagePickerModal {
 		else if (event.key === "ArrowLeft") { event.preventDefault(); this.changePreview(-1); }
 		else if (event.key === "ArrowRight") { event.preventDefault(); this.changePreview(1); }
 		else if (event.key === " ") { event.preventDefault(); this.toggle(this.previewIndex); }
-		else if (event.key === "+" || event.key === "=") { event.preventDefault(); this.zoomCentered(this.zoom.scale * 1.25); }
-		else if (event.key === "-") { event.preventDefault(); this.zoomCentered(this.zoom.scale / 1.25); }
+		else if (event.key === "+" || event.key === "=") { event.preventDefault(); this.stepPreviewZoom(1); }
+		else if (event.key === "-") { event.preventDefault(); this.stepPreviewZoom(-1); }
 		else if (event.key === "0") { event.preventDefault(); this.resetPreviewZoom(); }
+		else if (event.key === "1") { event.preventDefault(); this.zoomCentered(1); }
 	}
 
 	openPreview(index) {
@@ -889,23 +902,46 @@ export class ImagePickerModal {
 	loadPreviewImage() {
 		this.zoom = resetZoom();
 		this.bounds = null;
+		this.previewFitScale = 1;
 		this.clearPreviewRaster();
 		this.previewLoading.hidden = false;
 		this.previewLoading.textContent = t("preview.loading");
 		this.previewImage.src = imageUrl(this.payload.images[this.previewIndex]);
-		this.previewPosition.textContent = t("preview.position", { number: this.previewIndex + 1, total: this.payload.image_count });
+		this.updatePreviewMeta();
 		this.updatePreviewSelection();
 		this.updateZoomDisplay();
+	}
+
+	updatePreviewMeta() {
+		const number = this.previewIndex + 1;
+		const total = this.payload.image_count;
+		const width = this.previewImage.naturalWidth;
+		const height = this.previewImage.naturalHeight;
+		this.previewPosition.textContent = width > 0 && height > 0
+			? t("preview.meta", { number, total, width, height })
+			: t("preview.position", { number, total });
 	}
 
 	fitPreview() {
 		if (this.previewIndex == null) return;
 		const rect = this.previewStage.getBoundingClientRect();
-		const fitted = fitImage(this.previewImage.naturalWidth, this.previewImage.naturalHeight, rect.width, rect.height, true);
-		this.previewFitScale = fitted.scale;
-		this.bounds = { viewportWidth: rect.width, viewportHeight: rect.height, imageWidth: fitted.imageWidth, imageHeight: fitted.imageHeight };
-		this.zoom = resetZoom();
+		const naturalWidth = this.previewImage.naturalWidth;
+		const naturalHeight = this.previewImage.naturalHeight;
+		// Fit never upscales: the default view is either the whole image shrunk to the
+		// stage, or native pixels when the stage is larger than the image.
+		const fitScale = fitImage(naturalWidth, naturalHeight, rect.width, rect.height).scale;
+		this.previewFitScale = fitScale;
+		this.bounds = {
+			viewportWidth: rect.width,
+			viewportHeight: rect.height,
+			imageWidth: naturalWidth,
+			imageHeight: naturalHeight,
+			minScale: fitScale,
+			maxScale: Math.max(fitScale, PREVIEW_MAX_SCALE),
+		};
+		this.zoom = { scale: fitScale, x: 0, y: 0 };
 		if (!this.previewRasterFailed) this.previewCanvas.hidden = false;
+		this.updatePreviewMeta();
 		this.updateZoomDisplay(false);
 		this.schedulePreviewRaster(false);
 	}
@@ -928,7 +964,8 @@ export class ImagePickerModal {
 	}
 
 	resetPreviewZoom() {
-		const nextZoom = resetZoom();
+		if (!this.bounds) return;
+		const nextZoom = { scale: this.previewMinimumScale(), x: 0, y: 0 };
 		if (!zoomStateChanged(this.zoom, nextZoom)) return;
 		this.zoom = nextZoom;
 		this.updateZoomDisplay();
@@ -947,7 +984,7 @@ export class ImagePickerModal {
 	}
 
 	onPointerDown(event) {
-		if (!this.bounds || this.zoom.scale <= MIN_SCALE || event.button !== 0) return;
+		if (!this.bounds || !this.canPanPreview() || event.button !== 0) return;
 		if (this.pointer) {
 			event.preventDefault();
 			return;
@@ -999,9 +1036,10 @@ export class ImagePickerModal {
 	applyPreviewImageFallback() {
 		this.previewStage.classList.add("aaip-raster-fallback");
 		this.previewLoading.hidden = true;
-		const effectiveScale = this.previewFitScale * this.zoom.scale;
+		const effectiveScale = this.zoom.scale;
 		this.previewImage.style.width = `${this.previewImage.naturalWidth}px`;
 		this.previewImage.style.height = `${this.previewImage.naturalHeight}px`;
+		this.previewImage.style.imageRendering = effectiveScale >= 1 ? "pixelated" : "auto";
 		this.previewImage.style.transform = `translate3d(calc(-50% + ${this.zoom.x}px), calc(-50% + ${this.zoom.y}px), 0) scale(${effectiveScale})`;
 	}
 
@@ -1077,11 +1115,45 @@ export class ImagePickerModal {
 	updateZoomDisplay(render = true) {
 		this.updatePreviewImageFrame();
 		if (render) this.schedulePreviewRaster();
-		this.zoomValue.textContent = t("preview.zoom", { percent: Math.round(this.zoom.scale * 100) });
-		this.zoomOut.disabled = this.busy || this.zoom.scale <= MIN_SCALE;
-		this.zoomIn.disabled = this.busy || this.zoom.scale >= MAX_SCALE;
-		this.zoomReset.disabled = this.busy || this.zoom.scale === MIN_SCALE;
-		this.previewStage?.classList.toggle("aaip-can-drag", this.zoom.scale > MIN_SCALE);
+		const percent = Math.round(this.zoom.scale * 100);
+		this.zoomValue.textContent = t("preview.zoom", { percent });
+		this.zoomValue.classList.toggle("is-native", Math.abs(this.zoom.scale - 1) < SCALE_EPSILON * 5);
+		this.zoomValue.disabled = this.busy || !this.bounds;
+		this.zoomOut.disabled = this.busy || !this.bounds || this.zoom.scale <= this.previewMinimumScale() + SCALE_EPSILON;
+		this.zoomIn.disabled = this.busy || !this.bounds || this.zoom.scale >= this.bounds.maxScale - SCALE_EPSILON;
+		this.zoomReset.disabled = this.busy || !this.bounds || this.zoom.scale <= this.previewMinimumScale() + SCALE_EPSILON;
+		this.previewStage?.classList.toggle("aaip-can-drag", this.canPanPreview());
+	}
+
+	previewMinimumScale() {
+		return this.bounds?.minScale ?? 1;
+	}
+
+	canPanPreview() {
+		return Boolean(this.bounds) && this.zoom.scale > this.previewMinimumScale() + SCALE_EPSILON;
+	}
+
+	toggleNativeZoom() {
+		if (!this.bounds) return;
+		const atNativeSize = Math.abs(this.zoom.scale - 1) < SCALE_EPSILON * 5;
+		this.zoomCentered(atNativeSize ? this.previewMinimumScale() : 1);
+	}
+
+	previewScaleLadder() {
+		const minScale = this.previewMinimumScale();
+		const rungs = PREVIEW_SCALE_LADDER.filter((scale) => scale > minScale + SCALE_EPSILON);
+		return [minScale, ...rungs].sort((a, b) => a - b);
+	}
+
+	stepPreviewZoom(direction) {
+		if (!this.bounds) return;
+		const ladder = this.previewScaleLadder();
+		const current = this.zoom.scale;
+		const next = direction > 0
+			? ladder.find((scale) => scale > current + SCALE_EPSILON)
+			: [...ladder].reverse().find((scale) => scale < current - SCALE_EPSILON);
+		if (next == null) return;
+		this.zoomCentered(next);
 	}
 
 	onResize() {

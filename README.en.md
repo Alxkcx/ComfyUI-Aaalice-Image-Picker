@@ -109,11 +109,14 @@ The final deadline decision uses the server's monotonic clock. Browser throttlin
 
 ### Large preview
 
+- Zoom is measured against **native pixels**: 100% means one image pixel per screen pixel. The preview opens fitted to the window, so the percentage is the real pixel ratio.
+- Click the percentage in the toolbar to toggle between 100% (original pixels) and fit.
 - Wheel: continuously zoom around the image point under the pointer.
 - Drag while zoomed: pan within constrained bounds.
 - `←` / `→`: move to the previous/next image and reset the view.
 - `Space`: toggle the current image.
-- `+` / `-`: zoom in/out.
+- `+` / `-`: step through 100% / 150% / 200% / 300% / 400%.
+- `1`: jump to 100% native pixels.
 - `0`: reset to fit.
 - `Escape`: return to the gallery without cancelling the workflow.
 

@@ -464,7 +464,21 @@
 .aaip-preview-back { justify-self: start; }
 .aaip-preview-position { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .aaip-preview-controls { justify-self: end; }
-.aaip-zoom-value { min-width: 58px; text-align: center; color: var(--aaip-muted); font: 600 12px/1 "SFMono-Regular", Consolas, monospace; font-variant-numeric: tabular-nums; }
+.aaip-zoom-value {
+	min-width: 62px;
+	padding: 6px 9px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--aaip-muted);
+	text-align: center;
+	font: 600 12px/1 "SFMono-Regular", Consolas, monospace;
+	font-variant-numeric: tabular-nums;
+	cursor: pointer;
+}
+.aaip-zoom-value.is-native { color: var(--aaip-text); }
+.aaip-zoom-value:hover:not([disabled]) { background: rgb(255 255 255 / 0.07); color: var(--aaip-text); }
+.aaip-zoom-value[disabled] { cursor: default; opacity: 0.5; }
 .aaip-current-selected { box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2), 0 0 0 2px color-mix(in srgb, var(--aaip-accent) 35%, transparent); }
 
 .aaip-preview-stage {

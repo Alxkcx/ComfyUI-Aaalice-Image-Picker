@@ -32,6 +32,16 @@ test("narrow images in wide viewports retain movement range matching unscaled ma
 	assert.equal(panned.y, 200);
 });
 
+test("preview bounds can declare a native-pixel scale window between fit and magnification", () => {
+	const preview = { viewportWidth: 1600, viewportHeight: 900, imageWidth: 1536, imageHeight: 1024, minScale: 0.87890625, maxScale: 4 };
+	// 100% (native pixels) is reachable and is not treated as a boundary reset.
+	const native = zoomAt({ scale: preview.minScale, x: 0, y: 0 }, 1, { x: 0, y: 0 }, preview);
+	assert.equal(native.scale, 1);
+	assert.deepEqual(zoomAt({ scale: 1, x: 0, y: 0 }, 99, { x: 0, y: 0 }, preview), { scale: 4, x: 0, y: 0 });
+	// Zooming out lands on the fitted view instead of an arbitrary 1x floor.
+	assert.deepEqual(zoomAt({ scale: 2, x: 40, y: 40 }, 0.1, { x: 0, y: 0 }, preview), { scale: preview.minScale, x: 0, y: 0 });
+});
+
 test("unchanged boundary states can skip redundant raster work", () => {
 	assert.equal(zoomStateChanged({ scale: 8, x: 0, y: 0 }, { scale: 8, x: 0, y: 0 }), false);
 	assert.equal(zoomStateChanged({ scale: 2, x: 0, y: 0 }, { scale: 2, x: 1, y: 0 }), true);
